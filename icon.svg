@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" fill="none">
+  <g transform="translate(10, 10)">
+    <path d="M46.5 32.5C46.5 45.5 38 56 26.5 56C15 56 7 48 5 37C3 26 11 14 23.5 10C36 6 46.5 19.5 46.5 32.5Z" fill="#A8FF53"/>
+    
+    <path d="M41 30C41 20 33.5 13 25 13C16.5 13 11 20 11 30C11 35 14 40 18 43C16 38 16 32 18 27C21 20 28 17 34 19C39 21 41 25 41 30Z" fill="#FF3B8E"/>
+    
+    <path d="M38 32C38 24 32 19 25 19C18 19 13 24 13 32C13 36 15 40 18 42C16 37 17 32 20 28C23 23 28 21 33 23C36 24 38 28 38 32Z" fill="#1A1A1A"/>
+    
+    <rect x="20" y="24" width="4" height="10" rx="2" fill="#A8FF53" transform="rotate(-10 22 29)"/>
+    <rect x="29" y="22" width="4" height="10" rx="2" fill="#A8FF53" transform="rotate(-10 31 27)"/>
+    
+    <path d="M10 45C10 45 5 50 15 58C25 66 45 55 45 45C45 40 40 35 35 38C30 41 35 50 25 52C15 54 10 45 10 45Z" fill="#A8FF53"/>
+    <path d="M22 56C18 56 14 53 14 48C14 43 18 41 22 43C26 45 28 50 26 54C25 55.5 23.5 56 22 56Z" fill="#FFFFFF"/>
+    
+    <path d="M5 8L6.5 11L9.5 12.5L6.5 14L5 17L3.5 14L0.5 12.5L3.5 11L5 8Z" fill="#A8FF53"/>
+    <path d="M12 2L13 4L15 5L13 6L12 8L11 6L9 5L11 4L12 2Z" fill="#A8FF53"/>
+  </g>
+
+  <text x="75" y="58" font-family="Arial, sans-serif" font-weight="900" font-size="52" fill="#A8FF53" style="letter-spacing: -2px;">Meshy</text>
+</svg>
