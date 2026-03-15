@@ -211,65 +211,218 @@ OPERATION_ALIASES = {
 
 
 class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
-    def __init__(
-        self,
-        name=None,
-        session=None,
-        dependency_data_sources=None,
-        subscribers=None,
-        params=None,
-    ):
-        super().__init__(
-            name=name,
-            session=session,
-            dependency_data_sources=dependency_data_sources or [],
-            subscribers=subscribers,
-            params=params or {},
-        )
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        conn = getattr(self, "_connection", {}) or {}
+        params = self.params if isinstance(self.params, dict) else {}
+
         self.api_key = (
-            self.params.get("api_key")
-            or self.params.get("meshy_api_key")
+            conn.get("api_key")
+            or conn.get("meshy_api_key")
+            or params.get("api_key")
+            or params.get("meshy_api_key")
             or os.getenv("MESHY_API_KEY")
         )
         self.base_url = str(
-            self.params.get("base_url")
-            or self.params.get("endpoint")
+            conn.get("base_url")
+            or conn.get("endpoint")
+            or params.get("base_url")
+            or params.get("endpoint")
             or os.getenv("MESHY_BASE_URL")
             or DEFAULT_BASE_URL
         ).rstrip("/")
         self.default_action = (
-            self._normalize_action_name(self.params.get("default_action"))
+            self._normalize_action_name(conn.get("default_action"))
+            or self._normalize_action_name(params.get("default_action"))
             or DEFAULT_ACTION
         )
         self.request_timeout_seconds = self._coerce_float(
-            self.params.get("request_timeout_seconds", self.params.get("request_timeout")),
+            conn.get("request_timeout_seconds", conn.get("request_timeout"))
+            or params.get("request_timeout_seconds", params.get("request_timeout")),
             default=DEFAULT_REQUEST_TIMEOUT_SECONDS,
             min_value=1.0,
         )
         self.poll_interval_seconds = self._coerce_float(
-            self.params.get("poll_interval_seconds", self.params.get("poll_interval")),
+            conn.get("poll_interval_seconds", conn.get("poll_interval"))
+            or params.get("poll_interval_seconds", params.get("poll_interval")),
             default=DEFAULT_POLL_INTERVAL_SECONDS,
             min_value=0.25,
         )
         self.max_wait_seconds = self._coerce_float(
-            self.params.get("max_wait_seconds"),
+            conn.get("max_wait_seconds") or params.get("max_wait_seconds"),
             default=DEFAULT_MAX_WAIT_SECONDS,
             min_value=1.0,
         )
         self.wait_for_completion = self._coerce_bool(
-            self.params.get("wait_for_completion"),
+            conn.get("wait_for_completion") if "wait_for_completion" in conn else params.get("wait_for_completion"),
             default=False,
         )
         self.download_outputs = self._coerce_bool(
-            self.params.get("download_outputs"),
+            conn.get("download_outputs") if "download_outputs" in conn else params.get("download_outputs"),
             default=False,
         )
         self.verify_ssl = self._coerce_bool(
-            self.params.get("verify_ssl"),
+            conn.get("verify_ssl") if "verify_ssl" in conn else params.get("verify_ssl"),
             default=True,
+        )
+        self.download_output_dir = (
+            conn.get("output_dir")
+            or params.get("output_dir")
+            or DEFAULT_DOWNLOAD_DIR
+        )
+        self._async_mode = self._coerce_bool(
+            conn.get("async_mode") if "async_mode" in conn else params.get("async_mode"),
+            default=getattr(self, "_async_mode", True),
+        )
+        self.animation_library_url = (
+            conn.get("animation_library_url")
+            or params.get("animation_library_url")
+            or ANIMATION_LIBRARY_URL
         )
         self._http = requests.Session()
         self._http.headers.update({"User-Agent": USER_AGENT})
+
+    @classmethod
+    def connection_schema(cls):
+        return {
+            "api_key": {
+                "type": "password",
+                "label": "Meshy API Key",
+                "description": "Meshy bearer token. Can also come from MESHY_API_KEY.",
+                "required": True,
+            },
+            "base_url": {
+                "type": "url",
+                "label": "Base URL",
+                "description": "Meshy API base URL.",
+                "default": DEFAULT_BASE_URL,
+            },
+            "default_action": {
+                "type": "select",
+                "label": "Default Action",
+                "description": "Used when a message is just a string prompt.",
+                "default": DEFAULT_ACTION,
+                "options": [
+                    {"value": "create_text_to_3d_preview", "label": "Create Text to 3D Preview"},
+                    {"value": "create_text_to_3d_refine", "label": "Create Text to 3D Refine"},
+                    {"value": "create_image_to_3d", "label": "Create Image to 3D"},
+                    {"value": "create_multi_image_to_3d", "label": "Create Multi Image to 3D"},
+                    {"value": "create_retexture", "label": "Create Retexture"},
+                    {"value": "create_remesh", "label": "Create Remesh"},
+                    {"value": "create_rigging", "label": "Create Rigging"},
+                    {"value": "create_animation", "label": "Create Animation"},
+                    {"value": "create_text_to_image", "label": "Create Text to Image"},
+                    {"value": "create_image_to_image", "label": "Create Image to Image"},
+                    {"value": "get_balance", "label": "Get Balance"},
+                    {"value": "custom_request", "label": "Custom Request"},
+                ],
+            },
+            "async_mode": {
+                "type": "checkbox",
+                "label": "Async Mode",
+                "description": "Queue messages and deliver responses through the callback.",
+                "default": True,
+            },
+            "wait_for_completion": {
+                "type": "checkbox",
+                "label": "Wait For Completion",
+                "description": "Poll newly created tasks until they reach a terminal state.",
+                "default": False,
+            },
+            "download_outputs": {
+                "type": "checkbox",
+                "label": "Download Outputs",
+                "description": "Download success URLs from completed tasks into the connection temp directory.",
+                "default": False,
+            },
+            "poll_interval_seconds": {
+                "type": "number",
+                "label": "Poll Interval Seconds",
+                "description": "Polling interval for wait_for_completion.",
+                "default": DEFAULT_POLL_INTERVAL_SECONDS,
+            },
+            "max_wait_seconds": {
+                "type": "number",
+                "label": "Max Wait Seconds",
+                "description": "Upper bound for waiting on a task or SSE stream.",
+                "default": DEFAULT_MAX_WAIT_SECONDS,
+            },
+            "request_timeout_seconds": {
+                "type": "number",
+                "label": "HTTP Timeout Seconds",
+                "description": "Per-request timeout for Meshy API calls and downloads.",
+                "default": DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            },
+            "verify_ssl": {
+                "type": "checkbox",
+                "label": "Verify SSL",
+                "description": "Disable only for controlled debugging environments.",
+                "default": True,
+            },
+            "output_dir": {
+                "type": "text",
+                "label": "Output Directory",
+                "description": "Optional relative or absolute directory for downloaded outputs.",
+                "default": DEFAULT_DOWNLOAD_DIR,
+            },
+            "animation_library_url": {
+                "type": "url",
+                "label": "Animation Library Docs",
+                "description": "Reference for valid animation action_id values.",
+                "default": ANIMATION_LIBRARY_URL,
+            },
+        }
+
+    @classmethod
+    def request_schema(cls):
+        return {
+            "action": {"type": "text", "label": "Action"},
+            "resource": {"type": "text", "label": "Resource"},
+            "operation": {"type": "text", "label": "Operation"},
+            "task_id": {"type": "text", "label": "Task ID"},
+            "content": {"type": "textarea", "label": "Prompt or Content"},
+            "query": {"type": "textarea", "label": "Query JSON"},
+            "body": {"type": "textarea", "label": "Body JSON"},
+            "headers": {"type": "textarea", "label": "Headers JSON"},
+            "path": {"type": "text", "label": "Custom Path"},
+            "method": {"type": "text", "label": "Custom HTTP Method"},
+            "wait_for_completion": {"type": "checkbox", "label": "Wait For Completion"},
+            "stream_updates": {"type": "checkbox", "label": "Stream Updates"},
+            "include_events": {"type": "checkbox", "label": "Include Stream Events"},
+            "download_outputs": {"type": "checkbox", "label": "Download Outputs"},
+            "output_dir": {"type": "text", "label": "Output Directory"},
+            "poll_interval_seconds": {"type": "number", "label": "Poll Interval Seconds"},
+            "max_wait_seconds": {"type": "number", "label": "Max Wait Seconds"},
+            "request_timeout_seconds": {"type": "number", "label": "HTTP Timeout Seconds"},
+            "verify_ssl": {"type": "checkbox", "label": "Verify SSL"},
+            "image_path": {"type": "file_path", "label": "Image Path"},
+            "model_path": {"type": "file_path", "label": "Model Path"},
+        }
+
+    @classmethod
+    def output_schema(cls):
+        return {
+            "success": {"type": "bool", "label": "Success"},
+            "action": {"type": "text", "label": "Action"},
+            "resource": {"type": "text", "label": "Resource"},
+            "task_id": {"type": "text", "label": "Task ID"},
+            "response": {"type": "textarea", "label": "Response"},
+            "final_task": {"type": "textarea", "label": "Final Task"},
+            "events": {"type": "textarea", "label": "Events"},
+            "downloaded_files": {"type": "textarea", "label": "Downloaded Files"},
+            "error": {"type": "textarea", "label": "Error"},
+            "submitted_request": {"type": "textarea", "label": "Submitted Request"},
+        }
+
+    @classmethod
+    def icon(cls) -> str:
+        icon_path = os.path.join(os.path.dirname(__file__), "icon.svg")
+        try:
+            with open(icon_path, "r", encoding="utf-8") as handle:
+                return handle.read()
+        except Exception as exc:
+            BBLogger.log(f"Error reading icon file: {exc}")
+            return ""
 
     def stop(self):
         try:
@@ -283,7 +436,35 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
     def process_input(self, data):
         return self._handle_message(data)
 
-    def _process_message(self, message: Any) -> Any:
+    def run(self, request):
+        return self._handle_meshy_request(request)
+
+    def _handle_message(self, message: Any) -> Any:
+        start_time = time.time()
+        try:
+            response = self._handle_meshy_request(message)
+            processing_time = time.time() - start_time
+            self._total_processing_time += processing_time
+            self._add_to_history("assistant", response)
+
+            response_data = {
+                "request": message,
+                "response": response,
+                "processing_time": processing_time,
+                "timestamp": time.time(),
+            }
+            self.update(response_data)
+            if self._response_callback:
+                self._response_callback(response)
+            return response
+        except Exception as exc:
+            error_response = {"error": str(exc), "message": message}
+            self._add_to_history("error", error_response)
+            if self._response_callback:
+                self._response_callback(error_response)
+            return error_response
+
+    def _handle_meshy_request(self, message: Any) -> Any:
         request, attachments = self._normalize_message(message)
         action = self._resolve_action(request)
         if not action:
@@ -865,7 +1046,7 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         if should_download and merged.get("final_task"):
             merged["downloaded_files"] = self._download_outputs(
                 merged["final_task"],
-                output_dir=request.get("output_dir"),
+                output_dir=request.get("output_dir") or self.download_output_dir,
             )
         return merged
 
@@ -1197,77 +1378,3 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         except (TypeError, ValueError):
             number = default
         return max(number, min_value)
-
-    def get_icon(self) -> str:
-        icon_path = os.path.join(os.path.dirname(__file__), "icon.svg")
-        try:
-            with open(icon_path, "r", encoding="utf-8") as handle:
-                return handle.read()
-        except Exception as exc:
-            BBLogger.log(f"Error reading icon file: {exc}")
-            return ""
-
-    def get_connection_data(self) -> dict:
-        return {
-            "connection_type": "MESHY",
-            "label": "Meshy API",
-            "description": "On-demand datasource for Meshy's official text/image/3D task APIs.",
-            "documentation_url": DOCUMENTATION_URL,
-            "supported_actions": sorted(ACTION_DEFINITIONS.keys()) + ["custom_request"],
-            "message_examples": [
-                {
-                    "action": "create_text_to_3d_preview",
-                    "prompt": "a weathered bronze dragon statue",
-                    "art_style": "realistic",
-                    "should_texture": True,
-                },
-                {
-                    "action": "create_image_to_3d",
-                    "image_path": "C:/assets/reference.png",
-                    "enable_pbr": True,
-                    "wait_for_completion": True,
-                },
-                {
-                    "action": "create_animation",
-                    "rig_task_id": "rig_task_id_here",
-                    "action_id": "walk",
-                    "wait_for_completion": True,
-                },
-            ],
-            "fields": [
-                {"name": "connection_name", "type": "text", "label": "Connection Name", "description": "Friendly name used for logs, temp directories, and routing.", "required": True},
-                {"name": "api_key", "type": "password", "label": "Meshy API Key", "description": "Meshy bearer token. Can also come from MESHY_API_KEY.", "required": True},
-                {"name": "base_url", "type": "text", "label": "Base URL", "description": "Meshy API base URL.", "required": False, "default": DEFAULT_BASE_URL},
-                {
-                    "name": "default_action",
-                    "type": "select",
-                    "label": "Default Action",
-                    "description": "Used when a message is just a string prompt.",
-                    "required": False,
-                    "default": DEFAULT_ACTION,
-                    "options": [
-                        {"value": "create_text_to_3d_preview", "label": "Create Text to 3D Preview"},
-                        {"value": "create_text_to_3d_refine", "label": "Create Text to 3D Refine"},
-                        {"value": "create_image_to_3d", "label": "Create Image to 3D"},
-                        {"value": "create_multi_image_to_3d", "label": "Create Multi Image to 3D"},
-                        {"value": "create_retexture", "label": "Create Retexture"},
-                        {"value": "create_remesh", "label": "Create Remesh"},
-                        {"value": "create_rigging", "label": "Create Rigging"},
-                        {"value": "create_animation", "label": "Create Animation"},
-                        {"value": "create_text_to_image", "label": "Create Text to Image"},
-                        {"value": "create_image_to_image", "label": "Create Image to Image"},
-                        {"value": "get_balance", "label": "Get Balance"},
-                        {"value": "custom_request", "label": "Custom Request"},
-                    ],
-                },
-                {"name": "async_mode", "type": "checkbox", "label": "Async Mode", "description": "Queue messages and deliver responses through the callback.", "required": False, "default": True},
-                {"name": "wait_for_completion", "type": "checkbox", "label": "Wait For Completion", "description": "Poll newly created tasks until they reach a terminal state.", "required": False, "default": False},
-                {"name": "download_outputs", "type": "checkbox", "label": "Download Outputs", "description": "Download success URLs from completed tasks into the connection temp directory.", "required": False, "default": False},
-                {"name": "poll_interval_seconds", "type": "number", "label": "Poll Interval Seconds", "description": "Polling interval for wait_for_completion.", "required": False, "default": DEFAULT_POLL_INTERVAL_SECONDS, "min": 0.25},
-                {"name": "max_wait_seconds", "type": "number", "label": "Max Wait Seconds", "description": "Upper bound for waiting on a task or SSE stream.", "required": False, "default": DEFAULT_MAX_WAIT_SECONDS, "min": 1},
-                {"name": "request_timeout_seconds", "type": "number", "label": "HTTP Timeout Seconds", "description": "Per-request timeout for Meshy API calls and downloads.", "required": False, "default": DEFAULT_REQUEST_TIMEOUT_SECONDS, "min": 1},
-                {"name": "verify_ssl", "type": "checkbox", "label": "Verify SSL", "description": "Disable only for controlled debugging environments.", "required": False, "default": True},
-                {"name": "output_dir", "type": "text", "label": "Output Directory", "description": "Optional relative or absolute directory for downloaded outputs.", "required": False},
-                {"name": "animation_library_url", "type": "text", "label": "Animation Library Docs", "description": "Reference for valid animation action_id values.", "required": False, "default": ANIMATION_LIBRARY_URL},
-            ],
-        }

@@ -99,15 +99,19 @@ class Subscriber:
 
 @pytest.fixture
 def datasource_factory(tmp_path):
-    def factory(**params):
+    def factory(config=None, **connection):
         defaults = {
             "api_key": "test-meshy-key",
-            "connection_name": "meshy-test",
             "async_mode": False,
-            "context_dir": str(tmp_path / "context"),
         }
-        defaults.update(params)
-        return SubjectiveMeshy3dAiDataSource(name="meshy", params=defaults)
+        defaults.update(connection)
+        resolved_config = {
+            "connection_name": "meshy-test",
+            "output_dir": str(tmp_path / "context"),
+        }
+        if isinstance(config, dict):
+            resolved_config.update(config)
+        return SubjectiveMeshy3dAiDataSource(connection=defaults, config=resolved_config)
 
     return factory
 
@@ -128,15 +132,14 @@ def install_fake_request(datasource, responses, calls):
 def test_constructor_and_connection_metadata(datasource_factory):
     datasource = datasource_factory()
 
+    assert SubjectiveMeshy3dAiDataSource.api_version() == "v2"
     assert datasource.base_url == "https://api.meshy.ai"
     assert datasource.default_action == "create_text_to_3d_preview"
+    assert datasource.connection_name == "meshy-test"
 
-    metadata = datasource.get_connection_data()
-    fields = {field["name"]: field for field in metadata["fields"]}
+    fields = datasource.connection_schema()
 
-    assert metadata["connection_type"] == "MESHY"
-    assert "create_retexture" in metadata["supported_actions"]
-    assert fields["connection_name"]["required"] is True
+    assert "connection_name" not in fields
     assert fields["api_key"]["type"] == "password"
     assert fields["default_action"]["default"] == "create_text_to_3d_preview"
 
@@ -150,7 +153,7 @@ def test_string_prompt_defaults_to_text_to_3d_preview(datasource_factory):
         calls,
     )
 
-    result = datasource._process_message("a wooden stool")
+    result = datasource.run("a wooden stool")
 
     assert result["success"] is True
     assert result["action"] == "create_text_to_3d_preview"
@@ -183,7 +186,7 @@ def test_create_image_to_3d_waits_for_completion_with_local_file(datasource_fact
         calls,
     )
 
-    result = datasource._process_message(
+    result = datasource.run(
         {
             "action": "create_image_to_3d",
             "image_path": str(image_path),
@@ -242,15 +245,16 @@ def test_async_mode_delivers_callback(datasource_factory):
 def test_missing_api_key_returns_structured_error(tmp_path, monkeypatch):
     monkeypatch.delenv("MESHY_API_KEY", raising=False)
     datasource = SubjectiveMeshy3dAiDataSource(
-        name="meshy",
-        params={
-            "connection_name": "meshy-test",
+        connection={
             "async_mode": False,
-            "context_dir": str(tmp_path / "context"),
+        },
+        config={
+            "connection_name": "meshy-test",
+            "output_dir": str(tmp_path / "context"),
         },
     )
 
-    result = datasource._process_message({"action": "get_balance"})
+    result = datasource.run({"action": "get_balance"})
 
     assert result["success"] is False
     assert result["error"]["type"] == "configuration_error"
