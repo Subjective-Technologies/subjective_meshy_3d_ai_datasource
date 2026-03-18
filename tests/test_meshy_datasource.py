@@ -138,10 +138,15 @@ def test_constructor_and_connection_metadata(datasource_factory):
     assert datasource.connection_name == "meshy-test"
 
     fields = datasource.connection_schema()
+    actions = datasource.actions()
 
     assert "connection_name" not in fields
     assert fields["api_key"]["type"] == "password"
-    assert fields["default_action"]["default"] == "create_text_to_3d_preview"
+    assert "default_action" not in fields
+    assert "Create Text to 3D Preview" in actions
+    assert "Check Task Status" in actions
+    assert SubjectiveMeshy3dAiDataSource.request_schema()["prompt"]["type"] == "textarea"
+    assert SubjectiveMeshy3dAiDataSource.output_schema()["task_id"]["type"] == "text"
 
 
 def test_string_prompt_defaults_to_text_to_3d_preview(datasource_factory):
@@ -160,6 +165,23 @@ def test_string_prompt_defaults_to_text_to_3d_preview(datasource_factory):
     assert result["task_id"] == "task-preview"
     assert calls[0]["method"] == "POST"
     assert calls[0]["json"]["prompt"] == "a wooden stool"
+    assert calls[0]["json"]["mode"] == "preview"
+
+
+def test_pipeline_style_action_label_uses_action_mode_aliases(datasource_factory):
+    datasource = datasource_factory()
+    calls = []
+    install_fake_request(
+        datasource,
+        [FakeResponse(json_data={"result": "task-preview"}, url="https://api.meshy.ai/openapi/v2/text-to-3d")],
+        calls,
+    )
+
+    result = datasource.run({"_action": "Create Text to 3D Preview", "prompt": "robot bird"})
+
+    assert result["success"] is True
+    assert result["action"] == "create_text_to_3d_preview"
+    assert calls[0]["json"]["prompt"] == "robot bird"
     assert calls[0]["json"]["mode"] == "preview"
 
 

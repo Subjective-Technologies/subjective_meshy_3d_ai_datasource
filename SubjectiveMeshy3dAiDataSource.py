@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import json
 import mimetypes
 import os
@@ -69,6 +69,7 @@ INPUT_LIST_ALIASES = {
     "reference_image_urls": ("reference_image_paths", "reference_image_files"),
 }
 RESERVED_MESSAGE_KEYS = {
+    "_action",
     "action",
     "resource",
     "operation",
@@ -95,6 +96,124 @@ RESERVED_MESSAGE_KEYS = {
     "api_key",
     "content",
     "files",
+    "output_directory",
+}
+
+CHECK_TASK_STATUS_ACTION = "check_task_status"
+ACTION_STATUS_CHECK_ORDER = [
+    "retrieve_text_to_3d",
+    "retrieve_image_to_3d",
+    "retrieve_multi_image_to_3d",
+    "retrieve_retexture",
+    "retrieve_remesh",
+    "retrieve_rigging",
+    "retrieve_animation",
+    "retrieve_text_to_image",
+    "retrieve_image_to_image",
+]
+CREATE_ACTIONS_WITH_OUTPUT_DIR = {
+    "create_text_to_3d_preview",
+    "create_text_to_3d_refine",
+    "create_image_to_3d",
+    "create_multi_image_to_3d",
+    "create_remesh",
+    "create_text_to_image",
+    "create_image_to_image",
+}
+COMMON_CREATE_OUTPUTS = {
+    "success": {"type": "bool", "label": "Success"},
+    "task_id": {"type": "text", "label": "Task ID"},
+    "final_task": {"type": "textarea", "label": "Final Task"},
+    "downloaded_files": {"type": "textarea", "label": "Downloaded Files"},
+    "error": {"type": "textarea", "label": "Error"},
+}
+ACTION_MODE_DEFINITIONS = {
+    "Create Text to 3D Preview": {
+        "request": {
+            "prompt": {"type": "textarea", "label": "Prompt or Content", "required": True},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Text to 3D Refine": {
+        "request": {
+            "task_id": {"type": "text", "label": "Task ID", "required": True},
+            "texture_prompt": {"type": "textarea", "label": "Texture Prompt"},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Image to 3D": {
+        "request": {
+            "image_path": {"type": "file_path", "label": "Image Path", "required": True},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Multi Image to 3D": {
+        "request": {
+            "image_paths": {
+                "type": "textarea",
+                "label": "Image Paths",
+                "required": True,
+                "description": "Provide one local path or URL per line.",
+            },
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Remesh": {
+        "request": {
+            "task_id": {"type": "text", "label": "Task ID", "required": True},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Rigging": {
+        "request": {
+            "task_id": {"type": "text", "label": "Task ID", "required": True},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Animation": {
+        "request": {
+            "task_id": {"type": "text", "label": "Task ID", "required": True},
+            "action_id": {
+                "type": "text",
+                "label": "Animation Action ID",
+                "required": True,
+                "description": "Meshy animation library action identifier.",
+            },
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Text to Image": {
+        "request": {
+            "prompt": {"type": "textarea", "label": "Prompt or Content", "required": True},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Create Image to Image": {
+        "request": {
+            "image_path": {"type": "file_path", "label": "Image Path", "required": True},
+            "prompt": {"type": "textarea", "label": "Prompt or Content", "required": True},
+            "output_directory": {"type": "folder_path", "label": "Output Directory"},
+        },
+        "output": dict(COMMON_CREATE_OUTPUTS),
+    },
+    "Check Task Status": {
+        "request": {
+            "task_id": {"type": "text", "label": "Task ID", "required": True},
+        },
+        "output": {
+            "success": {"type": "bool", "label": "Success"},
+            "task_id": {"type": "text", "label": "Task ID"},
+            "status": {"type": "text", "label": "Status"},
+            "progress": {"type": "number", "label": "Progress"},
+            "error": {"type": "textarea", "label": "Error"},
+        },
+    },
 }
 
 
@@ -175,6 +294,8 @@ ACTION_ALIASES = {
     "text_to_image": "create_text_to_image",
     "image_to_image": "create_image_to_image",
     "balance": "get_balance",
+    "check_task_status": CHECK_TASK_STATUS_ACTION,
+    "status": CHECK_TASK_STATUS_ACTION,
 }
 RESOURCE_ACTIONS = {
     "text_to_3d": {"retrieve": "retrieve_text_to_3d", "list": "list_text_to_3d", "delete": "delete_text_to_3d", "stream": "stream_text_to_3d"},
@@ -297,26 +418,6 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 "description": "Meshy API base URL.",
                 "default": DEFAULT_BASE_URL,
             },
-            "default_action": {
-                "type": "select",
-                "label": "Default Action",
-                "description": "Used when a message is just a string prompt.",
-                "default": DEFAULT_ACTION,
-                "options": [
-                    {"value": "create_text_to_3d_preview", "label": "Create Text to 3D Preview"},
-                    {"value": "create_text_to_3d_refine", "label": "Create Text to 3D Refine"},
-                    {"value": "create_image_to_3d", "label": "Create Image to 3D"},
-                    {"value": "create_multi_image_to_3d", "label": "Create Multi Image to 3D"},
-                    {"value": "create_retexture", "label": "Create Retexture"},
-                    {"value": "create_remesh", "label": "Create Remesh"},
-                    {"value": "create_rigging", "label": "Create Rigging"},
-                    {"value": "create_animation", "label": "Create Animation"},
-                    {"value": "create_text_to_image", "label": "Create Text to Image"},
-                    {"value": "create_image_to_image", "label": "Create Image to Image"},
-                    {"value": "get_balance", "label": "Get Balance"},
-                    {"value": "custom_request", "label": "Custom Request"},
-                ],
-            },
             "async_mode": {
                 "type": "checkbox",
                 "label": "Async Mode",
@@ -374,45 +475,8 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         }
 
     @classmethod
-    def request_schema(cls):
-        return {
-            "action": {"type": "text", "label": "Action"},
-            "resource": {"type": "text", "label": "Resource"},
-            "operation": {"type": "text", "label": "Operation"},
-            "task_id": {"type": "text", "label": "Task ID"},
-            "content": {"type": "textarea", "label": "Prompt or Content"},
-            "query": {"type": "textarea", "label": "Query JSON"},
-            "body": {"type": "textarea", "label": "Body JSON"},
-            "headers": {"type": "textarea", "label": "Headers JSON"},
-            "path": {"type": "text", "label": "Custom Path"},
-            "method": {"type": "text", "label": "Custom HTTP Method"},
-            "wait_for_completion": {"type": "checkbox", "label": "Wait For Completion"},
-            "stream_updates": {"type": "checkbox", "label": "Stream Updates"},
-            "include_events": {"type": "checkbox", "label": "Include Stream Events"},
-            "download_outputs": {"type": "checkbox", "label": "Download Outputs"},
-            "output_dir": {"type": "text", "label": "Output Directory"},
-            "poll_interval_seconds": {"type": "number", "label": "Poll Interval Seconds"},
-            "max_wait_seconds": {"type": "number", "label": "Max Wait Seconds"},
-            "request_timeout_seconds": {"type": "number", "label": "HTTP Timeout Seconds"},
-            "verify_ssl": {"type": "checkbox", "label": "Verify SSL"},
-            "image_path": {"type": "file_path", "label": "Image Path"},
-            "model_path": {"type": "file_path", "label": "Model Path"},
-        }
-
-    @classmethod
-    def output_schema(cls):
-        return {
-            "success": {"type": "bool", "label": "Success"},
-            "action": {"type": "text", "label": "Action"},
-            "resource": {"type": "text", "label": "Resource"},
-            "task_id": {"type": "text", "label": "Task ID"},
-            "response": {"type": "textarea", "label": "Response"},
-            "final_task": {"type": "textarea", "label": "Final Task"},
-            "events": {"type": "textarea", "label": "Events"},
-            "downloaded_files": {"type": "textarea", "label": "Downloaded Files"},
-            "error": {"type": "textarea", "label": "Error"},
-            "submitted_request": {"type": "textarea", "label": "Submitted Request"},
-        }
+    def actions(cls):
+        return ACTION_MODE_DEFINITIONS
 
     @classmethod
     def icon(cls) -> str:
@@ -466,14 +530,17 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
 
     def _handle_meshy_request(self, message: Any) -> Any:
         request, attachments = self._normalize_message(message)
+        request = self._normalize_pipeline_request(request)
         action = self._resolve_action(request)
         if not action:
             return self._error_response(
                 "validation_error",
                 "Unable to determine a Meshy action. Provide action, or resource + operation.",
                 submitted_request=self._redact_value(request),
-                supported_actions=sorted(ACTION_DEFINITIONS.keys()) + ["custom_request"],
+                supported_actions=sorted(ACTION_DEFINITIONS.keys()) + [CHECK_TASK_STATUS_ACTION, "custom_request"],
             )
+
+        request = self._apply_action_request_aliases(action, request)
 
         api_key = request.get("api_key") or self.api_key or os.getenv("MESHY_API_KEY")
         if not api_key:
@@ -483,6 +550,9 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 action=action,
             )
 
+        if action == CHECK_TASK_STATUS_ACTION:
+            return self._check_task_status(request, api_key)
+
         if action == "custom_request":
             return self._execute_custom_request(request, api_key)
 
@@ -491,7 +561,7 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             return self._error_response(
                 "validation_error",
                 f"Unsupported Meshy action: {action}",
-                supported_actions=sorted(ACTION_DEFINITIONS.keys()) + ["custom_request"],
+                supported_actions=sorted(ACTION_DEFINITIONS.keys()) + [CHECK_TASK_STATUS_ACTION, "custom_request"],
             )
 
         return self._execute_action(action, action_config, request, attachments, api_key)
@@ -1050,6 +1120,67 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             )
         return merged
 
+    def _check_task_status(self, request: Dict[str, Any], api_key: str) -> Dict[str, Any]:
+        task_id = self._extract_task_id(request)
+        if not task_id:
+            return self._error_response(
+                "validation_error",
+                "Check Task Status requires task_id.",
+                action=CHECK_TASK_STATUS_ACTION,
+            )
+
+        request_timeout = self._coerce_float(
+            request.get("request_timeout_seconds", request.get("request_timeout")),
+            default=self.request_timeout_seconds,
+            min_value=1.0,
+        )
+        verify_ssl = self._coerce_bool(request.get("verify_ssl"), default=self.verify_ssl)
+        last_error = None
+
+        for retrieve_action in ACTION_STATUS_CHECK_ORDER:
+            action_config = ACTION_DEFINITIONS.get(retrieve_action)
+            if action_config is None:
+                continue
+            result = self._request_json(
+                method=action_config.method,
+                path=action_config.path_template.format(task_id=task_id),
+                api_key=api_key,
+                request_timeout=request_timeout,
+                verify_ssl=verify_ssl,
+            )
+            if result.get("success"):
+                response = result.get("response") or {}
+                return {
+                    "success": True,
+                    "action": CHECK_TASK_STATUS_ACTION,
+                    "resource": action_config.resource,
+                    "task_id": task_id,
+                    "status": self._extract_status(response) or "",
+                    "progress": self._extract_progress(response),
+                    "final_task": response,
+                    "submitted_request": self._redact_value(request),
+                }
+
+            http_meta = result.get("http") or {}
+            status_code = int(http_meta.get("status_code") or 0)
+            if status_code not in (400, 404):
+                last_error = result
+
+        if isinstance(last_error, dict):
+            payload = dict(last_error)
+            payload["action"] = CHECK_TASK_STATUS_ACTION
+            payload["task_id"] = task_id
+            payload["submitted_request"] = self._redact_value(request)
+            return payload
+
+        return self._error_response(
+            "not_found",
+            f"Unable to locate Meshy task {task_id} in known resources.",
+            action=CHECK_TASK_STATUS_ACTION,
+            task_id=task_id,
+            submitted_request=self._redact_value(request),
+        )
+
     def _build_query(self, request: Dict[str, Any], kind: str) -> Dict[str, Any]:
         query: Dict[str, Any] = {}
         if isinstance(request.get("query"), dict):
@@ -1086,6 +1217,59 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         if isinstance(message, str):
             return {"prompt": message}, []
         return {"value": message}, []
+
+    def _normalize_pipeline_request(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        normalized = dict(request or {})
+
+        explicit_action = normalized.pop("_action", None)
+        if explicit_action and not normalized.get("action"):
+            normalized["action"] = explicit_action
+
+        if normalized.get("output_directory") and not normalized.get("output_dir"):
+            normalized["output_dir"] = normalized.get("output_directory")
+
+        image_paths = normalized.get("image_paths")
+        if isinstance(image_paths, str):
+            parsed_paths = [
+                item.strip()
+                for item in re.split(r"[\r\n,]+", image_paths)
+                if item and item.strip()
+            ]
+            if parsed_paths:
+                normalized["image_paths"] = parsed_paths
+
+        return normalized
+
+    def _apply_action_request_aliases(self, action: str, request: Dict[str, Any]) -> Dict[str, Any]:
+        normalized = dict(request or {})
+        task_id = self._extract_task_id(normalized)
+
+        if action == "create_text_to_3d_refine" and task_id and not normalized.get("preview_task_id"):
+            normalized["preview_task_id"] = task_id
+
+        if action in {"create_remesh", "create_rigging"} and task_id and not normalized.get("input_task_id"):
+            normalized["input_task_id"] = task_id
+
+        if action == "create_animation" and task_id and not normalized.get("rig_task_id"):
+            normalized["rig_task_id"] = task_id
+
+        if action == "create_image_to_image":
+            image_path = normalized.get("image_path")
+            if image_path and not normalized.get("reference_image_paths") and not normalized.get("reference_image_urls"):
+                normalized["reference_image_paths"] = [image_path] if not isinstance(image_path, list) else image_path
+
+        if action == "create_multi_image_to_3d" and normalized.get("image_path") and not normalized.get("image_paths"):
+            image_path = normalized.get("image_path")
+            normalized["image_paths"] = [image_path] if not isinstance(image_path, list) else image_path
+
+        if action in CREATE_ACTIONS_WITH_OUTPUT_DIR:
+            output_dir = normalized.get("output_dir") or normalized.get("output_directory")
+            if output_dir:
+                normalized["output_dir"] = output_dir
+                normalized.setdefault("download_outputs", True)
+                normalized.setdefault("wait_for_completion", True)
+
+        return normalized
 
     def _resolve_action(self, request: Dict[str, Any]) -> Optional[str]:
         explicit_action = self._normalize_action_name(request.get("action"))
@@ -1128,12 +1312,16 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             return "create_remesh"
         if request.get("ai_model"):
             return "create_image_to_image" if request.get("reference_image_urls") else "create_text_to_image"
+        if request.get("task_id"):
+            return CHECK_TASK_STATUS_ACTION
         return None
 
     def _normalize_action_name(self, action: Any) -> Optional[str]:
         if not action:
             return None
         normalized = str(action).strip().lower().replace("-", "_").replace(" ", "_")
+        if normalized == CHECK_TASK_STATUS_ACTION:
+            return CHECK_TASK_STATUS_ACTION
         if normalized in ACTION_DEFINITIONS:
             return normalized
         return ACTION_ALIASES.get(normalized)
@@ -1218,6 +1406,21 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             return self._extract_status(result)
         return None
 
+    def _extract_progress(self, payload: Any) -> Optional[float]:
+        if not isinstance(payload, dict):
+            return None
+        for key in ("progress", "progress_percent", "percent"):
+            value = payload.get(key)
+            if value not in (None, ""):
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return None
+        result = payload.get("result")
+        if isinstance(result, dict):
+            return self._extract_progress(result)
+        return None
+
     def _extract_task_error(self, payload: Any) -> Optional[str]:
         if not isinstance(payload, dict):
             return None
@@ -1251,9 +1454,11 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             return []
 
         target_dir = self._resolve_output_dir(output_dir)
+        task_id = str(payload.get("id") or payload.get("task_id") or "unknown").strip() or "unknown"
+        short_id = task_id[:12]
         downloaded: List[Dict[str, Any]] = []
         for index, url in enumerate(urls, start=1):
-            filename = self._filename_from_url(url, f"meshy_output_{index}")
+            filename = f"{short_id}_{self._filename_from_url(url, f'meshy_output_{index}')}"
             path = os.path.join(target_dir, filename)
             try:
                 response = self._http.get(url, timeout=self.request_timeout_seconds, stream=True, verify=self.verify_ssl)
@@ -1378,3 +1583,5 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         except (TypeError, ValueError):
             number = default
         return max(number, min_value)
+
+
