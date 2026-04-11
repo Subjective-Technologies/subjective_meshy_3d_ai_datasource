@@ -1,5 +1,5 @@
 {
-  "workbench.colorTheme": "paddy-terabyte",
+  "workbench.colorTheme": "paddy-inkstone",
   "python.testing.pytestArgs": [
     "tests"
   ],
