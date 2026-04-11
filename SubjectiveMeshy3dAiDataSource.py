@@ -2,6 +2,7 @@
 import json
 import mimetypes
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +69,18 @@ INPUT_LIST_ALIASES = {
     "image_urls": ("image_paths", "image_files"),
     "reference_image_urls": ("reference_image_paths", "reference_image_files"),
 }
+OBJECT_PROMPT_ALIASES = ("object_prompt", "object_description")
+OUTPUT_DIR_ALIASES = (
+    "destination_path",
+    "destination_directory",
+    "object_output_dir",
+    "objects_output_dir",
+    "object_destination_path",
+    "objects_destination_path",
+    "destination_path_for_objects",
+    "target_directory",
+    "TARGET_DIRECTORY",
+)
 RESERVED_MESSAGE_KEYS = {
     "_action",
     "action",
@@ -86,6 +99,7 @@ RESERVED_MESSAGE_KEYS = {
     "request_timeout",
     "request_timeout_seconds",
     "download_outputs",
+    "download_extensions",
     "output_dir",
     "query",
     "body",
@@ -97,6 +111,17 @@ RESERVED_MESSAGE_KEYS = {
     "content",
     "files",
     "output_directory",
+    "object_prompt",
+    "object_description",
+    "destination_path",
+    "destination_directory",
+    "object_output_dir",
+    "objects_output_dir",
+    "object_destination_path",
+    "objects_destination_path",
+    "destination_path_for_objects",
+    "target_directory",
+    "TARGET_DIRECTORY",
 }
 
 CHECK_TASK_STATUS_ACTION = "check_task_status"
@@ -119,6 +144,21 @@ CREATE_ACTIONS_WITH_OUTPUT_DIR = {
     "create_remesh",
     "create_text_to_image",
     "create_image_to_image",
+}
+ACCOUNT_SYNC_LIST_ACTIONS = (
+    "list_text_to_3d",
+    "list_image_to_3d",
+    "list_multi_image_to_3d",
+    "list_retexture",
+    "list_remesh",
+)
+ACCOUNT_SYNC_PAGE_SIZE = 50
+DEFAULT_FBX_DOWNLOAD_ACTIONS = {
+    "create_text_to_3d_preview",
+    "create_text_to_3d_refine",
+    "create_image_to_3d",
+    "create_multi_image_to_3d",
+    "create_remesh",
 }
 COMMON_CREATE_OUTPUTS = {
     "success": {"type": "bool", "label": "Success"},
@@ -531,6 +571,7 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
     def _handle_meshy_request(self, message: Any) -> Any:
         request, attachments = self._normalize_message(message)
         request = self._normalize_pipeline_request(request)
+        explicit_action = self._normalize_action_name(request.get("action"))
         action = self._resolve_action(request)
         if not action:
             return self._error_response(
@@ -550,6 +591,9 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 action=action,
             )
 
+        if self._should_run_text_to_3d_pipeline(request, explicit_action):
+            return self._execute_text_to_3d_pipeline(request, attachments, api_key)
+
         if action == CHECK_TASK_STATUS_ACTION:
             return self._check_task_status(request, api_key)
 
@@ -565,6 +609,75 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             )
 
         return self._execute_action(action, action_config, request, attachments, api_key)
+
+    def _should_run_text_to_3d_pipeline(self, request: Dict[str, Any], explicit_action: Optional[str]) -> bool:
+        if explicit_action:
+            return False
+        if request.get("preview_task_id") or self._extract_task_id(request):
+            return False
+        return bool(request.get("prompt") and request.get("texture_prompt"))
+
+    def _execute_text_to_3d_pipeline(
+        self,
+        request: Dict[str, Any],
+        attachments: List[Dict[str, Any]],
+        api_key: str,
+    ) -> Dict[str, Any]:
+        preview_action = "create_text_to_3d_preview"
+        refine_action = "create_text_to_3d_refine"
+
+        preview_request = dict(request)
+        preview_request["action"] = preview_action
+        preview_request["wait_for_completion"] = True
+        preview_request["download_outputs"] = False
+        preview_request.pop("texture_prompt", None)
+        preview_request.pop("texture_image_url", None)
+        preview_request.pop("texture_image_path", None)
+        preview_request.pop("texture_image_file", None)
+
+        preview_result = self._execute_action(
+            preview_action,
+            ACTION_DEFINITIONS[preview_action],
+            preview_request,
+            attachments,
+            api_key,
+        )
+        if not preview_result.get("success"):
+            preview_result["pipeline_stage"] = "preview"
+            return preview_result
+
+        preview_task_id = preview_result.get("task_id")
+        if not preview_task_id:
+            return self._error_response(
+                "api_error",
+                "Meshy preview did not return a task id.",
+                action=preview_action,
+                submitted_request=preview_result.get("submitted_request"),
+            )
+
+        refine_request = dict(request)
+        refine_request["action"] = refine_action
+        refine_request["preview_task_id"] = preview_task_id
+        refine_request["wait_for_completion"] = True
+        refine_request.setdefault("download_extensions", ["fbx"])
+        refine_request.pop("prompt", None)
+
+        refine_result = self._execute_action(
+            refine_action,
+            ACTION_DEFINITIONS[refine_action],
+            refine_request,
+            attachments,
+            api_key,
+        )
+        refine_result["preview_task_id"] = preview_task_id
+        refine_result["preview_result"] = preview_result
+        refine_result["pipeline"] = {
+            "mode": "text_to_3d_preview_then_refine",
+            "steps": [preview_action, refine_action],
+        }
+        if not refine_result.get("success"):
+            refine_result["pipeline_stage"] = "refine"
+        return refine_result
 
     def _execute_action(
         self,
@@ -694,7 +807,14 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 verify_ssl=verify_ssl,
             )
 
-        return self._merge_wait_result(result, waited, request)
+        return self._merge_wait_result(
+            payload=result,
+            waited=waited,
+            request=request,
+            api_key=api_key,
+            request_timeout=request_timeout,
+            verify_ssl=verify_ssl,
+        )
 
     def _execute_custom_request(self, request: Dict[str, Any], api_key: str) -> Dict[str, Any]:
         method = str(request.get("method") or "GET").upper()
@@ -1094,6 +1214,9 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         payload: Dict[str, Any],
         waited: Dict[str, Any],
         request: Dict[str, Any],
+        api_key: str,
+        request_timeout: float,
+        verify_ssl: bool,
     ) -> Dict[str, Any]:
         if not waited.get("success"):
             merged = dict(waited)
@@ -1114,11 +1237,128 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             default=self.download_outputs,
         )
         if should_download and merged.get("final_task"):
+            download_extensions = self._normalize_download_extensions(request.get("download_extensions"))
+            target_output_dir = request.get("output_dir") or self.download_output_dir
             merged["downloaded_files"] = self._download_outputs(
                 merged["final_task"],
-                output_dir=request.get("output_dir") or self.download_output_dir,
+                output_dir=target_output_dir,
+                allowed_extensions=download_extensions,
+            )
+            merged["asset_sync"] = self._sync_account_generated_assets(
+                api_key=api_key,
+                output_dir=target_output_dir,
+                request_timeout=request_timeout,
+                verify_ssl=verify_ssl,
+                allowed_extensions=download_extensions,
             )
         return merged
+
+    def _sync_account_generated_assets(
+        self,
+        api_key: str,
+        output_dir: Optional[str],
+        request_timeout: float,
+        verify_ssl: bool,
+        allowed_extensions: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        summary: Dict[str, Any] = {
+            "success": True,
+            "output_dir": self._resolve_output_dir(output_dir),
+            "checked_tasks": 0,
+            "downloaded_files": [],
+            "already_present_files": [],
+            "failed_files": [],
+            "resources": [],
+            "errors": [],
+        }
+
+        for action_name in ACCOUNT_SYNC_LIST_ACTIONS:
+            action_config = ACTION_DEFINITIONS[action_name]
+            resource_summary = {
+                "action": action_name,
+                "resource": action_config.resource,
+                "pages": 0,
+                "checked_tasks": 0,
+                "downloaded": 0,
+                "already_present": 0,
+                "failed": 0,
+            }
+            page_num = 1
+
+            while True:
+                resource_summary["pages"] += 1
+                result = self._request_json(
+                    method=action_config.method,
+                    path=action_config.path_template,
+                    api_key=api_key,
+                    query={
+                        "page_num": page_num,
+                        "page_size": ACCOUNT_SYNC_PAGE_SIZE,
+                        "sort_by": "-created_at",
+                    },
+                    request_timeout=request_timeout,
+                    verify_ssl=verify_ssl,
+                )
+                if not result.get("success"):
+                    summary["success"] = False
+                    summary["errors"].append(
+                        {
+                            "action": action_name,
+                            "page_num": page_num,
+                            "error": result.get("error"),
+                            "http": result.get("http"),
+                        }
+                    )
+                    break
+
+                tasks = self._extract_task_list(result.get("response"))
+                if not tasks:
+                    resource_summary["pages"] -= 1
+                    break
+
+                for task in tasks:
+                    if not isinstance(task, dict):
+                        continue
+                    summary["checked_tasks"] += 1
+                    resource_summary["checked_tasks"] += 1
+
+                    if self._extract_status(task) != "SUCCEEDED":
+                        continue
+
+                    downloaded_files = self._download_outputs(
+                        task,
+                        output_dir=summary["output_dir"],
+                        allowed_extensions=allowed_extensions,
+                    )
+                    for downloaded_file in downloaded_files:
+                        if downloaded_file.get("error"):
+                            summary["success"] = False
+                            summary["failed_files"].append(downloaded_file)
+                            resource_summary["failed"] += 1
+                        elif downloaded_file.get("already_present"):
+                            summary["already_present_files"].append(downloaded_file)
+                            resource_summary["already_present"] += 1
+                        else:
+                            summary["downloaded_files"].append(downloaded_file)
+                            resource_summary["downloaded"] += 1
+
+                if len(tasks) < ACCOUNT_SYNC_PAGE_SIZE:
+                    break
+                page_num += 1
+
+            summary["resources"].append(resource_summary)
+
+        return summary
+
+    def _extract_task_list(self, payload: Any) -> List[Dict[str, Any]]:
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        if isinstance(payload, dict):
+            for key in ("items", "data", "results", "tasks"):
+                value = payload.get(key)
+                if isinstance(value, list):
+                    return [item for item in value if isinstance(item, dict)]
+        return []
 
     def _check_task_status(self, request: Dict[str, Any], api_key: str) -> Dict[str, Any]:
         task_id = self._extract_task_id(request)
@@ -1225,8 +1465,20 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         if explicit_action and not normalized.get("action"):
             normalized["action"] = explicit_action
 
+        for alias_key in OBJECT_PROMPT_ALIASES:
+            alias_value = normalized.pop(alias_key, None)
+            if alias_value and not normalized.get("prompt"):
+                normalized["prompt"] = alias_value
+                break
+
         if normalized.get("output_directory") and not normalized.get("output_dir"):
             normalized["output_dir"] = normalized.get("output_directory")
+        if not normalized.get("output_dir"):
+            for alias_key in OUTPUT_DIR_ALIASES:
+                alias_value = normalized.pop(alias_key, None)
+                if alias_value:
+                    normalized["output_dir"] = alias_value
+                    break
 
         image_paths = normalized.get("image_paths")
         if isinstance(image_paths, str):
@@ -1268,6 +1520,8 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 normalized["output_dir"] = output_dir
                 normalized.setdefault("download_outputs", True)
                 normalized.setdefault("wait_for_completion", True)
+                if action in DEFAULT_FBX_DOWNLOAD_ACTIONS:
+                    normalized.setdefault("download_extensions", ["fbx"])
 
         return normalized
 
@@ -1448,8 +1702,13 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             min_value=1.0,
         )
 
-    def _download_outputs(self, payload: Dict[str, Any], output_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-        urls = self._collect_download_urls(payload)
+    def _download_outputs(
+        self,
+        payload: Dict[str, Any],
+        output_dir: Optional[str] = None,
+        allowed_extensions: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        urls = self._collect_download_urls(payload, allowed_extensions=allowed_extensions)
         if not urls:
             return []
 
@@ -1460,6 +1719,9 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
         for index, url in enumerate(urls, start=1):
             filename = f"{short_id}_{self._filename_from_url(url, f'meshy_output_{index}')}"
             path = os.path.join(target_dir, filename)
+            if os.path.exists(path):
+                downloaded.append({"url": url, "path": path, "already_present": True})
+                continue
             try:
                 response = self._http.get(url, timeout=self.request_timeout_seconds, stream=True, verify=self.verify_ssl)
                 response.raise_for_status()
@@ -1472,16 +1734,31 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
                 downloaded.append({"url": url, "error": str(exc)})
         return downloaded
 
-    def _collect_download_urls(self, payload: Any) -> List[str]:
+    def _collect_download_urls(
+        self,
+        payload: Any,
+        allowed_extensions: Optional[List[str]] = None,
+    ) -> List[str]:
         urls: List[str] = []
         seen = set()
+        normalized_extensions = {
+            extension if extension.startswith(".") else f".{extension}"
+            for extension in (allowed_extensions or [])
+        }
+
+        def should_include(url: str) -> bool:
+            if not normalized_extensions:
+                return True
+            parsed_path = urlparse(url).path
+            extension = Path(parsed_path).suffix.lower()
+            return extension in normalized_extensions
 
         def walk(value: Any):
             if isinstance(value, dict):
                 for key, item in value.items():
                     lower_key = str(key).lower()
                     if lower_key.endswith("_url") and isinstance(item, str) and item.startswith(("http://", "https://")):
-                        if item not in seen:
+                        if item not in seen and should_include(item):
                             seen.add(item)
                             urls.append(item)
                     else:
@@ -1489,12 +1766,31 @@ class SubjectiveMeshy3dAiDataSource(SubjectiveOnDemandDataSource):
             elif isinstance(value, list):
                 for item in value:
                     walk(item)
-            elif isinstance(value, str) and value.startswith(("http://", "https://")) and value not in seen:
+            elif (
+                isinstance(value, str)
+                and value.startswith(("http://", "https://"))
+                and value not in seen
+                and should_include(value)
+            ):
                 seen.add(value)
                 urls.append(value)
 
         walk(payload)
         return urls
+
+    def _normalize_download_extensions(self, value: Any) -> Optional[List[str]]:
+        if not value:
+            return None
+        raw_values = value if isinstance(value, list) else [value]
+        normalized = []
+        for item in raw_values:
+            extension = str(item).strip().lower()
+            if not extension:
+                continue
+            if not extension.startswith("."):
+                extension = f".{extension}"
+            normalized.append(extension)
+        return normalized or None
 
     def _resolve_output_dir(self, output_dir: Optional[str]) -> str:
         if output_dir:

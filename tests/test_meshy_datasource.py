@@ -145,6 +145,7 @@ def test_constructor_and_connection_metadata(datasource_factory):
     assert "default_action" not in fields
     assert "Create Text to 3D Preview" in actions
     assert "Check Task Status" in actions
+    assert SubjectiveMeshy3dAiDataSource.icon()
     assert SubjectiveMeshy3dAiDataSource.request_schema()["prompt"]["type"] == "textarea"
     assert SubjectiveMeshy3dAiDataSource.output_schema()["task_id"]["type"] == "text"
 
@@ -183,6 +184,105 @@ def test_pipeline_style_action_label_uses_action_mode_aliases(datasource_factory
     assert result["action"] == "create_text_to_3d_preview"
     assert calls[0]["json"]["prompt"] == "robot bird"
     assert calls[0]["json"]["mode"] == "preview"
+
+
+def test_object_and_texture_prompts_run_preview_then_refine_and_download_fbx(datasource_factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(meshy_module.time, "sleep", lambda _: None)
+    datasource = datasource_factory()
+    calls = []
+    object_dir = tmp_path / "objects"
+    object_dir.mkdir(parents=True, exist_ok=True)
+    existing_other_path = object_dir / "task-other_other.fbx"
+    existing_other_path.write_bytes(b"existing")
+
+    install_fake_request(
+        datasource,
+        [
+            FakeResponse(json_data={"result": "task-preview"}, url="https://api.meshy.ai/openapi/v2/text-to-3d"),
+            FakeResponse(
+                json_data={"id": "task-preview", "status": "SUCCEEDED"},
+                url="https://api.meshy.ai/openapi/v2/text-to-3d/task-preview",
+            ),
+            FakeResponse(json_data={"result": "task-refine"}, url="https://api.meshy.ai/openapi/v2/text-to-3d"),
+            FakeResponse(
+                json_data={
+                    "id": "task-refine",
+                    "status": "SUCCEEDED",
+                    "model_urls": {
+                        "fbx": "https://cdn.meshy.ai/model.fbx",
+                        "glb": "https://cdn.meshy.ai/model.glb",
+                    },
+                    "thumbnail_url": "https://cdn.meshy.ai/preview.png",
+                },
+                url="https://api.meshy.ai/openapi/v2/text-to-3d/task-refine",
+            ),
+            FakeResponse(
+                headers={"Content-Type": "application/octet-stream"},
+                url="https://cdn.meshy.ai/model.fbx",
+            ),
+            FakeResponse(
+                json_data=[
+                    {
+                        "id": "task-refine",
+                        "status": "SUCCEEDED",
+                        "model_urls": {"fbx": "https://cdn.meshy.ai/model.fbx"},
+                    },
+                    {
+                        "id": "task-other",
+                        "status": "SUCCEEDED",
+                        "model_urls": {"fbx": "https://cdn.meshy.ai/other.fbx"},
+                    },
+                    {
+                        "id": "task-third",
+                        "status": "SUCCEEDED",
+                        "model_urls": {"fbx": "https://cdn.meshy.ai/third.fbx"},
+                    },
+                ],
+                url="https://api.meshy.ai/openapi/v2/text-to-3d",
+            ),
+            FakeResponse(
+                headers={"Content-Type": "application/octet-stream"},
+                url="https://cdn.meshy.ai/third.fbx",
+            ),
+            FakeResponse(json_data=[], url="https://api.meshy.ai/openapi/v1/image-to-3d"),
+            FakeResponse(json_data=[], url="https://api.meshy.ai/openapi/v1/multi-image-to-3d"),
+            FakeResponse(json_data=[], url="https://api.meshy.ai/openapi/v1/retexture"),
+            FakeResponse(json_data=[], url="https://api.meshy.ai/openapi/v1/remesh"),
+        ],
+        calls,
+    )
+
+    result = datasource.run(
+        {
+            "object_prompt": "a low poly lantern",
+            "texture_prompt": "painted brass with worn edges",
+            "objects_destination_path": str(object_dir),
+        }
+    )
+
+    assert result["success"] is True
+    assert result["preview_task_id"] == "task-preview"
+    assert result["task_id"] == "task-refine"
+    assert result["pipeline"]["mode"] == "text_to_3d_preview_then_refine"
+    assert calls[0]["json"] == {"prompt": "a low poly lantern", "mode": "preview"}
+    assert calls[2]["json"]["preview_task_id"] == "task-preview"
+    assert calls[2]["json"]["texture_prompt"] == "painted brass with worn edges"
+    assert "prompt" not in calls[2]["json"]
+    assert calls[4]["url"] == "https://cdn.meshy.ai/model.fbx"
+    assert "https://cdn.meshy.ai/other.fbx" not in [call["url"] for call in calls]
+    assert "https://cdn.meshy.ai/third.fbx" in [call["url"] for call in calls]
+    assert len(result["downloaded_files"]) == 1
+    downloaded_path = Path(result["downloaded_files"][0]["path"])
+    assert downloaded_path.parent == object_dir
+    assert downloaded_path.suffix == ".fbx"
+    assert downloaded_path.read_bytes() == b"mesh"
+    assert result["asset_sync"]["success"] is True
+    assert len(result["asset_sync"]["downloaded_files"]) == 1
+    assert len(result["asset_sync"]["already_present_files"]) == 2
+    synced_paths = {Path(item["path"]) for item in result["asset_sync"]["downloaded_files"]}
+    assert object_dir / "task-third_third.fbx" in synced_paths
+    assert (object_dir / "task-third_third.fbx").read_bytes() == b"mesh"
+    assert existing_other_path.read_bytes() == b"existing"
 
 
 def test_create_image_to_3d_waits_for_completion_with_local_file(datasource_factory, tmp_path, monkeypatch):
